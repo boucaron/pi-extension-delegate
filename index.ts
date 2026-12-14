@@ -103,15 +103,21 @@ function oneLine(text: string, max: number): string {
 
 /**
  * Preview of a tool call's arguments. The useful part is usually one field (`command`, `path`),
- * so pick it instead of dumping the whole object.
+ * so pick it instead of dumping the whole object. `task` is a nested delegate call.
  */
 function argPreview(args: unknown): string {
 	const record = (args ?? {}) as Record<string, unknown>;
-	for (const key of ["command", "path", "pattern", "file_path", "query"]) {
+	for (const key of ["command", "path", "pattern", "file_path", "query", "task"]) {
 		const value = record[key];
 		if (typeof value === "string") return value;
 	}
 	return JSON.stringify(record);
+}
+
+/** The task a nested delegate call was given, when its arguments carry one. */
+function delegatedTask(args: unknown): string | undefined {
+	const record = (args ?? {}) as Record<string, unknown>;
+	return typeof record.task === "string" ? record.task : undefined;
 }
 
 /**
@@ -285,12 +291,14 @@ export default function (pi: ExtensionAPI) {
 			// cleared when the run ends. Print mode has no editor, so the guard leaves headless runs alone.
 			const view = createActivityView(ctx);
 
-			// Footer label: what the child is working on and how deep it is. Static, because the widget above
-			// already shows live activity, so this stays a stable place to read the depth.
-			const showStatus = (what: string) => {
-				if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `delegate: ${what} (L${childDepth})`);
+			// Footer label: what the child is working on and how deep it is. The level is an argument, because a
+			// nested delegation reports the grandchild's depth from here: the child is headless and its own
+			// extension has no UI to draw with, so createAgentSession gives it a no-op UI context.
+			const showStatus = (what: string, level: number) => {
+				if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `delegate: ${what} (L${level})`);
 			};
-			showStatus(oneLine(params.task, 30));
+			const taskPreview = oneLine(params.task, 30);
+			showStatus(taskPreview, childDepth);
 			let partial = "";
 			const unsubscribe = child.subscribe((event) => {
 				switch (event.type) {
@@ -311,9 +319,16 @@ export default function (pi: ExtensionAPI) {
 						});
 						return;
 					}
-					case "tool_execution_start":
+					case "tool_execution_start": {
 						view.call(event.toolCallId, event.toolName, argPreview(event.args));
+						// The child's own delegate call arrives in this stream, so the parent draws the
+						// grandchild's label while that run is in flight.
+						if (event.toolName === "delegate") {
+							const nested = delegatedTask(event.args);
+							showStatus(nested === undefined ? taskPreview : oneLine(nested, 30), childDepth + 1);
+						}
 						return;
+					}
 					case "tool_execution_update": {
 						const output = partialText(event.partialResult);
 						if (output) view.output(event.toolCallId, output);
@@ -321,6 +336,7 @@ export default function (pi: ExtensionAPI) {
 					}
 					case "tool_execution_end":
 						view.done(event.toolCallId, partialText(event.result), event.isError, event.durationMs);
+						if (event.toolName === "delegate") showStatus(taskPreview, childDepth);
 						return;
 				}
 			});
