@@ -9,9 +9,6 @@
  * Recursion is bounded by the depth passed at each call: a session at MAX_DEPTH refuses instead of
  * spawning, so a chain stops after four generations.
  *
- * Built for local models: delegation is sequential and one child runs at a time, so a single-slot local
- * server never receives concurrent requests.
- *
  * Load: pi -e <this package directory>, or pi install <this package directory>
  */
 
@@ -238,9 +235,16 @@ export default function (pi: ExtensionAPI) {
 			const childManager = SessionManager.inMemory(ctx.cwd);
 			sessionDepth.set(childManager, childDepth);
 
-			// One loader shape at every depth: the child keeps extensions, the delegate tool, and
-			// compaction exactly as the parent has them, so every level behaves the same.
+			// One loader shape at every depth: the child discovers extensions from the agent dir and the
+			// project exactly as the parent does, so the delegate tool reaches the child and every level
+			// behaves the same. Built-in extensions are not included: they come from `extensionFactories`,
+			// which only the CLI supplies, so the child's tool set follows the running pi's discovered
+			// extensions rather than the parent's built-ins.
 			const resourceLoader = new DefaultResourceLoader({ cwd: ctx.cwd, agentDir: getAgentDir() });
+			// createAgentSession reads resourceLoader.getExtensions() as-is, and a fresh loader reports no
+			// extensions until it is reloaded. Without this the child would run with no extensions at all:
+			// no delegate tool (so no recursion) and no project context files.
+			await resourceLoader.reload();
 
 			// A child session builds its own model runtime, which only knows the built-in providers:
 			// providers registered by extensions live in the parent's runtime. Copy those registrations
@@ -266,8 +270,6 @@ export default function (pi: ExtensionAPI) {
 				// Passed explicitly so the child does not silently fall back to the parent's defaults.
 				model: ctx.model,
 				thinkingLevel: ctx.thinkingLevel,
-				// The context tool is a builtin extension registered inactive; this activates it.
-				tools: ["+context"],
 			});
 
 			// Reachable by the commands below until this session is replaced.

@@ -79,9 +79,11 @@ so in that mode the guard is never reached by prompting.
   until the child finishes and there is one child at a time, so a server with a single slot never sees
   two concurrent requests. The child also reuses the parent's provider registrations and credentials, so
   it talks to the same local endpoint rather than opening another one.
-- **Compaction and the `context` tool are on at every level.** Compaction is core session behaviour
-  (gated only by the `compaction.enabled` setting), and the `context` tool is activated for the child with
-  `tools: ["+context"]`. Because children load extensions, the builtin loads with them.
+- **Compaction is on at every level; built-in extensions are not.** Compaction is core session behaviour
+  (gated only by the `compaction.enabled` setting), so it applies to the child too. Built-in extensions
+  come from `extensionFactories`, which only the CLI supplies, so a child sees the extensions it discovers
+  — installed packages and project extensions — and not the parent's built-ins. The child's tool set
+  therefore follows what the running pi discovers, not the parent's loadout.
 - **The child gets its own model runtime, with the parent's provider registrations copied in.** A child
   session builds a fresh runtime that only knows the builtin providers, so a model on an
   extension-registered provider (a custom provider, or `llama.cpp`) would fail with "No API key found".
