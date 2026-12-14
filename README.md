@@ -16,7 +16,7 @@ there is one child at a time, so a server that handles one request at a time nev
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.4
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.5
 ```
 
 Or try it for one invocation without installing:
@@ -47,7 +47,8 @@ as `peerDependencies` and carries no runtime dependencies.
   shows what it is doing, in order — `~ thinking …`, `. bash find src …` while a tool runs, then its
   output tail, `v … (1.5s)` on success or `x …` on failure, and `> reply …` for the text it is writing.
   The panel shows at most 10 lines, newest at the bottom, with `... N earlier` on top once older lines
-  scroll off, and never enters the parent session. With `hasUI: false` (print mode) the widget is skipped.
+  scroll off, and never enters the parent session. Activity beyond 200 entries is dropped, so a long child
+  cannot grow memory without limit. With `hasUI: false` (print mode) the widget is skipped.
 - **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
   runs, so the depth is visible before the depth guard ever fires. `L2` and `L3` mark a nested
   delegation. It is cleared when the run finishes; a failed run keeps it, next to the error. The parent
