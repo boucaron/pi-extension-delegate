@@ -1,6 +1,6 @@
 {
 	"name": "pi-extension-delegate",
-	"version": "0.1.1",
+	"version": "0.1.2",
 	"description": "Pi package: synchronous, context-isolated delegation to an in-process child session; built for local LLMs and single-slot inference servers",
 	"keywords": ["pi-package", "pi-extension"],
 	"type": "module",
