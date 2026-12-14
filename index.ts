@@ -40,6 +40,10 @@ const sessionDepth = new WeakMap<object, number>();
 /** Widget key for the live child activity view. */
 const WIDGET_KEY = "delegate";
 
+/** Footer status key for the delegation label. The footer prints status text, not the key, so the
+ * label lives in the text itself. */
+const STATUS_KEY = "delegate";
+
 /** The child of the current or last delegation, keyed by the parent's session manager. */
 interface ChildHandle {
 	session: AgentSession;
@@ -280,6 +284,13 @@ export default function (pi: ExtensionAPI) {
 			// happen. The widget is display state, so none of it reaches the parent transcript, and it is
 			// cleared when the run ends. Print mode has no editor, so the guard leaves headless runs alone.
 			const view = createActivityView(ctx);
+
+			// Footer label: what the child is working on and how deep it is. Static, because the widget above
+			// already shows live activity, so this stays a stable place to read the depth.
+			const showStatus = (what: string) => {
+				if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `delegate: ${what} (L${childDepth})`);
+			};
+			showStatus(oneLine(params.task, 30));
 			let partial = "";
 			const unsubscribe = child.subscribe((event) => {
 				switch (event.type) {
@@ -338,9 +349,12 @@ export default function (pi: ExtensionAPI) {
 				unsubscribe();
 				signal?.removeEventListener("abort", onAbort);
 				handle.running = false;
-				// The run is over: drop the live view so the parent shows only the result. A failed run keeps
-				// its view, because that panel is what shows what went wrong.
-				if (ctx.hasUI && !failed) ctx.ui.setWidget(WIDGET_KEY, undefined);
+				// The run is over: drop the live view and the footer label so the parent shows only the result.
+				// A failed run keeps both, because they are what shows what went wrong and how deep it got.
+				if (ctx.hasUI && !failed) {
+					ctx.ui.setWidget(WIDGET_KEY, undefined);
+					ctx.ui.setStatus(STATUS_KEY, undefined);
+				}
 			}
 
 			// The child session is left alive on purpose: nothing is written to disk (in-memory
