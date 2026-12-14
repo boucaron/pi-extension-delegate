@@ -50,7 +50,9 @@ as `peerDependencies` and carries no runtime dependencies.
   the widget is skipped.
 - **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
   runs, so the depth is visible before the depth guard ever fires. `L2` and `L3` mark a nested
-  delegation. It is cleared when the run finishes; a failed run keeps it, next to the error.
+  delegation. It is cleared when the run finishes; a failed run keeps it, next to the error. The parent
+  draws every level, including nested ones: the child is headless, so its own extension has no UI to draw
+  with, and the parent sees the child's `delegate` call in the event stream it subscribes to.
 - **Cooperative cancel**: the tool's `signal` is wired to `child.abort()`. Nothing is killed — the child
   shares the parent's event loop, so cancel asks it to stop.
 
