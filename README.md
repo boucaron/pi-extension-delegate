@@ -1,7 +1,13 @@
 # pi-extension-delegate
 
-A pi package that hands a task to a **child session running inside the parent's own process** — no fork,
-no child OS process — and returns the child's final text to the parent transcript.
+A pi package that gives the model a `delegate` tool: hand one self-contained task to a **child session
+running inside the parent's own process** — no fork, no child OS process — and receive only its final answer.
+
+The child works in a fresh context, so its tool calls, file reads and intermediate steps never enter the
+parent's transcript. That is the point. Work done in the parent stays in the parent's window and is re-sent
+on every following turn, so a long task inflates the window and the original goal loses its share of it.
+Delegation keeps the parent small — the answer comes back, the transcript does not — and gives the child one
+focused instruction instead of the parent's unfinished business.
 
 ## Install
 
