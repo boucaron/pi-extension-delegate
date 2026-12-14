@@ -107,9 +107,18 @@ so in that mode the guard is never reached by prompting.
 ## Tests
 
 The test suite lives in pi's repository, because it drives the extension through pi's own harness:
-`packages/coding-agent/test/delegate-extension.test.ts` in
-[github.com/boucaron/pi](https://github.com/boucaron/pi). It covers the tool call, the depth guard, the
-widget, and the three commands.
+`packages/coding-agent/test/delegate-extension.test.ts`, on the branch `me/context-call-return-tool` in
+[boucaron/pi](https://github.com/boucaron/pi). Run it from a checkout of that branch:
+
+```bash
+cd packages/coding-agent && node "$(git rev-parse --show-toplevel)/node_modules/vitest/dist/cli.js" \
+  --run test/delegate-extension.test.ts
+```
+
+It covers the tool call, the depth guard, the child's loader reload, the widget, and the three commands.
+
+The branch matters: the `context` tool this extension's history refers to is a builtin added on that
+branch, and the loader fix landed there too. On `main` the test file does not exist.
 
 ## Comparison with pi's `subagent` example
 
