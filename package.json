@@ -1,0 +1,26 @@
+{
+	"name": "pi-extension-delegate",
+	"version": "0.1.0",
+	"description": "Pi package: delegate a task to an in-process child session and get back only its answer",
+	"keywords": ["pi-package", "pi-extension"],
+	"type": "module",
+	"license": "0BSD",
+	"author": "Julien BOUCARON <julien.boucaron@gmail.com>",
+	"repository": {
+		"type": "git",
+		"url": "git+https://github.com/boucaron/pi-extension-delegate.git"
+	},
+	"files": ["index.ts", "README.md", "LICENSE"],
+	"scripts": {
+		"clean": "echo 'nothing to clean'",
+		"build": "echo 'nothing to build'",
+		"check": "echo 'nothing to check'"
+	},
+	"pi": {
+		"extensions": ["./index.ts"]
+	},
+	"peerDependencies": {
+		"@earendil-works/pi-coding-agent": "*",
+		"typebox": "*"
+	}
+}

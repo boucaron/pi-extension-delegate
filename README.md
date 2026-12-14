@@ -1,0 +1,106 @@
+# pi-extension-delegate
+
+A pi package that hands a task to a **child session running inside the parent's own process** — no fork,
+no child OS process — and returns the child's final text to the parent transcript.
+
+## Install
+
+```bash
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.0
+```
+
+Or try it for one invocation without installing:
+
+```bash
+pi -e ./pi-extension-delegate
+```
+
+Pi supplies `@earendil-works/pi-coding-agent` and `typebox` to extensions, so the package declares them
+as `peerDependencies` and carries no runtime dependencies.
+
+## What it does
+
+- **In-process child session**: `SessionManager.inMemory(cwd)` + `createAgentSession()` builds a headless
+  session with a fresh message history, in the same Node process as the parent.
+- **Engineered context per child**: the child starts from its system prompt plus the pushed instruction,
+  so it does not inherit the parent's accumulated transcript. Only its final answer comes back.
+- **The caller states the return contract**: `task` is the work and `expectation` (optional) is the shape,
+  length, or fields the caller wants back. The child never sees the parent transcript, so both travel in
+  the instruction the tool composes.
+- **Depth passed at the call**: a module `WeakMap` keyed by session manager records each session's depth
+  before `createAgentSession()`. The child reads its own depth in its tool call, so a chain is bounded
+  without any model-facing parameter. `MAX_DEPTH = 3`: the fourth generation refuses with an `isError`
+  result instead of spawning.
+- **Interaction with the child**: `/child <message>` steers a child that is still running, or continues
+  the finished one; `/child-cancel` stops it; `/child-log` writes its transcript to a file.
+- **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
+  shows what it is doing, in order — `~ thinking …`, `. bash find src …` while a tool runs, then its
+  output tail, `v … (1.5s)` on success or `x …` on failure, and `> reply …` for the text it is writing.
+  The panel keeps the last 12 lines and never enters the parent session. With `hasUI: false` (print mode)
+  the widget is skipped.
+- **Cooperative cancel**: the tool's `signal` is wired to `child.abort()`. Nothing is killed — the child
+  shares the parent's event loop, so cancel asks it to stop.
+
+## Use
+
+```text
+Use delegate to list the files in this directory, expecting two sentences with no preamble.
+```
+
+The second half becomes `expectation`, which the tool appends to the child's instruction under
+"Return format the caller expects:". Omit it and the child receives the bare task.
+
+Reaching the child afterwards:
+
+```text
+/child use rg instead of find
+/child-cancel
+/child-log
+```
+
+The child session is kept for the life of the parent session, so these reach the child that ran last.
+`/child` while the child runs calls `steer()` — the message joins the run in flight instead of starting a
+new turn; once the run is over it calls `prompt()` and the child keeps its own context. Extension
+commands run immediately even while the parent streams, so steering is usable mid-run.
+
+## Recursion
+
+Installing the package is what makes the depth limit reachable: extension discovery reads
+`cwd/.pi/extensions` and the agent directory, so an installed package **is** loaded by the child and the
+child has the `delegate` tool. Each generation passes the task down until depth 3 answers
+`Depth limit reached (3)`.
+
+Loading it with `-e` does not propagate to the child — the `-e` argument is not a discovery directory —
+so in that mode the guard is never reached by prompting.
+
+## Notes and limits
+
+- **Compaction and the `context` tool are on at every level.** Compaction is core session behaviour
+  (gated only by the `compaction.enabled` setting), and the `context` tool is activated for the child with
+  `tools: ["+context"]`. Because children load extensions, the builtin loads with them.
+- **The child gets its own model runtime, with the parent's provider registrations copied in.** A child
+  session builds a fresh runtime that only knows the builtin providers, so a model on an
+  extension-registered provider (a custom provider, or `llama.cpp`) would fail with "No API key found".
+  The tool copies the parent's registered providers into the child's runtime; credentials still come from
+  the agent dir's `auth.json`.
+- **One child at a time.** The tool blocks until the child finishes; there is no parallel mode.
+- **Same cwd as the parent.** A child in another project would load that project's context files and
+  extensions with the parent's privileges, which is why it keeps one directory.
+- **The returned text is not capped.** A long answer re-inflates the parent window; pruning it is the
+  model's job via the `context` tool. `expectation` steers what comes back, not how much of it.
+- **Child usage is not reported.** Token spend inside the child does not reach the parent's totals.
+- **The child session stays alive.** The manager is in-memory, so nothing is written to disk, but the run
+  can still be inspected or stopped afterwards.
+
+## Tests
+
+The test suite lives in pi's repository, because it drives the extension through pi's own harness:
+`packages/coding-agent/test/delegate-extension.test.ts` in
+[github.com/boucaron/pi](https://github.com/boucaron/pi). It covers the tool call, the depth guard, the
+widget, and the three commands.
+
+## Comparison with pi's `subagent` example
+
+pi's `subagent` example spawns a separate `pi` process and parses its JSONL output: real OS isolation,
+hard kill on cancel, and no depth guard. This package drops the fork and the isolation in exchange for
+visibility inside the parent, tighter control over the child's session, and a recursion bound.
