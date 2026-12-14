@@ -9,6 +9,9 @@
  * Recursion is bounded by the depth passed at each call: a session at MAX_DEPTH refuses instead of
  * spawning, so a chain stops after four generations.
  *
+ * Built for local models: delegation is sequential and one child runs at a time, so a single-slot local
+ * server never receives concurrent requests.
+ *
  * Load: pi -e <this package directory>, or pi install <this package directory>
  */
 

@@ -75,6 +75,10 @@ so in that mode the guard is never reached by prompting.
 
 ## Notes and limits
 
+- **Built for a local model with a single connection slot.** Delegation is sequential: the tool blocks
+  until the child finishes and there is one child at a time, so a server with a single slot never sees
+  two concurrent requests. The child also reuses the parent's provider registrations and credentials, so
+  it talks to the same local endpoint rather than opening another one.
 - **Compaction and the `context` tool are on at every level.** Compaction is core session behaviour
   (gated only by the `compaction.enabled` setting), and the `context` tool is activated for the child with
   `tools: ["+context"]`. Because children load extensions, the builtin loads with them.
