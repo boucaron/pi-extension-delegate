@@ -9,6 +9,10 @@ on every following turn, so a long task inflates the window and the original goa
 Delegation keeps the parent small — the answer comes back, the transcript does not — and gives the child one
 focused instruction instead of the parent's unfinished business.
 
+Designed for synchronous, context-isolated delegation, particularly with local LLMs and single-slot
+inference servers. No parallel agent execution by design: the tool blocks until the child finishes and
+there is one child at a time, so a server that handles one request at a time never sees two at once.
+
 ## Install
 
 ```bash

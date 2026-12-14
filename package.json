@@ -1,7 +1,7 @@
 {
 	"name": "pi-extension-delegate",
 	"version": "0.1.1",
-	"description": "Pi package: delegate a task to an in-process child session and get back only its answer",
+	"description": "Pi package: synchronous, context-isolated delegation to an in-process child session; built for local LLMs and single-slot inference servers",
 	"keywords": ["pi-package", "pi-extension"],
 	"type": "module",
 	"license": "0BSD",
