@@ -46,8 +46,8 @@ as `peerDependencies` and carries no runtime dependencies.
 - **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
   shows what it is doing, in order — `~ thinking …`, `. bash find src …` while a tool runs, then its
   output tail, `v … (1.5s)` on success or `x …` on failure, and `> reply …` for the text it is writing.
-  The panel keeps the last 12 lines and never enters the parent session. With `hasUI: false` (print mode)
-  the widget is skipped.
+  The panel shows at most 10 lines, newest at the bottom, with `... N earlier` on top once older lines
+  scroll off, and never enters the parent session. With `hasUI: false` (print mode) the widget is skipped.
 - **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
   runs, so the depth is visible before the depth guard ever fires. `L2` and `L3` mark a nested
   delegation. It is cleared when the run finishes; a failed run keeps it, next to the error. The parent

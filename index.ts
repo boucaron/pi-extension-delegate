@@ -143,8 +143,15 @@ type ActivityEntry =
 	| { kind: "reply"; text: string }
 	| { kind: "call"; name: string; args: string; output?: string; done: boolean; failed: boolean; ms?: number };
 
-/** Cap on widget lines, so a long run cannot grow the panel without bound. */
-const MAX_ACTIVITY_LINES = 12;
+/**
+ * Lines the widget may show. The TUI keeps the first of what an extension sends and appends
+ * "... (widget truncated)" past that, so the panel is sized to fit: older lines are dropped here and the
+ * newest stays visible. InteractiveMode.MAX_WIDGET_LINES is private and undocumented, so this mirrors it.
+ */
+const WIDGET_LINE_LIMIT = 10;
+
+/** Entries kept for one run. Drawing shows the last few lines; this bound is what stops a long child from growing memory without limit. */
+const MAX_ENTRIES = 200;
 
 /** Last line of a text fragment, which is the part a one-line panel can show. */
 function lastLine(text: string): string {
@@ -169,16 +176,28 @@ function activityLine(entry: ActivityEntry): string | undefined {
 function createActivityView(ctx: ExtensionToolContext) {
 	const entries = new Map<string, ActivityEntry>();
 	let turns = 0;
+	/** Drop the oldest entries past the bound, so the lines behind the panel stay bounded too. */
+	const trim = () => {
+		for (const key of entries.keys()) {
+			if (entries.size <= MAX_ENTRIES) break;
+			entries.delete(key);
+		}
+	};
 	const show = () => {
 		if (!ctx.hasUI) return;
 		const lines = [...entries.values()].map(activityLine);
 		const shown = lines.filter((line) => line !== undefined);
 		const withTurn = turns > 1 ? [`turn ${turns}`, ...shown] : shown;
-		ctx.ui.setWidget(WIDGET_KEY, withTurn.slice(-MAX_ACTIVITY_LINES));
+		// One line is reserved for the marker, so the panel never exceeds what the TUI keeps and its own
+		// truncation note never appears. What scrolled off is counted here, and the newest line stays last.
+		const visible = withTurn.slice(-(WIDGET_LINE_LIMIT - 1));
+		const dropped = withTurn.length - visible.length;
+		ctx.ui.setWidget(WIDGET_KEY, dropped > 0 ? [`... ${dropped} earlier`, ...visible] : visible);
 	};
 	const moveTo = (key: string, entry: ActivityEntry) => {
 		entries.delete(key);
 		entries.set(key, entry);
+		trim();
 		show();
 	};
 
@@ -197,6 +216,7 @@ function createActivityView(ctx: ExtensionToolContext) {
 		},
 		call(id: string, name: string, args: string): void {
 			entries.set(id, { kind: "call", name, args: oneLine(args, 70), done: false, failed: false });
+			trim();
 			show();
 		},
 		output(id: string, output: string): void {
