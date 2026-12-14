@@ -48,6 +48,9 @@ as `peerDependencies` and carries no runtime dependencies.
   output tail, `v … (1.5s)` on success or `x …` on failure, and `> reply …` for the text it is writing.
   The panel keeps the last 12 lines and never enters the parent session. With `hasUI: false` (print mode)
   the widget is skipped.
+- **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
+  runs, so the depth is visible before the depth guard ever fires. `L2` and `L3` mark a nested
+  delegation. It is cleared when the run finishes; a failed run keeps it, next to the error.
 - **Cooperative cancel**: the tool's `signal` is wired to `child.abort()`. Nothing is killed — the child
   shares the parent's event loop, so cancel asks it to stop.
 
