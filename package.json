@@ -1,6 +1,6 @@
 {
 	"name": "pi-extension-delegate",
-	"version": "0.1.0",
+	"version": "0.1.1",
 	"description": "Pi package: delegate a task to an in-process child session and get back only its answer",
 	"keywords": ["pi-package", "pi-extension"],
 	"type": "module",

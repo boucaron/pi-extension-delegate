@@ -12,7 +12,7 @@ focused instruction instead of the parent's unfinished business.
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.0
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.1
 ```
 
 Or try it for one invocation without installing:
