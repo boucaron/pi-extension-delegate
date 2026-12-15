@@ -16,7 +16,7 @@ there is one child at a time, so a server that handles one request at a time nev
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.8
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.9
 ```
 
 Or try it for one invocation without installing:
