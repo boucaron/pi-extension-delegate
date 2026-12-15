@@ -26,6 +26,7 @@ import {
 	type SessionEntry,
 	SessionManager,
 } from "@earendil-works/pi-coding-agent";
+import { type Component, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 
 const MAX_DEPTH = 3;
@@ -129,6 +130,9 @@ const STATUS_KEY = "delegate";
  * tally stays; the footer sorts statuses by key, so the tally prints after the label. */
 const TALLY_KEY = "delegate-tally";
 
+/** The live view of one child's activity, as `createActivityView()` below builds it. */
+type ActivityView = ReturnType<typeof createActivityView>;
+
 /** The child of the current or last delegation, keyed by the parent's session manager. */
 interface ChildHandle {
 	session: AgentSession;
@@ -136,6 +140,9 @@ interface ChildHandle {
 	manager: SessionManager;
 	/** True while the child's run is in flight, so a message steers instead of starting a new turn. */
 	running: boolean;
+	/** The view drawing the child, so `/child-detail` reaches it after the tool call returned. Undefined
+	 * once the run ended and its panel was cleared, which is when there is nothing left to develop. */
+	readonly view: ActivityView | undefined;
 	/** Detach the tally subscriber. Called when the child is replaced or the parent session ends. */
 	dispose(): void;
 }
@@ -274,6 +281,10 @@ const WIDGET_LINE_LIMIT = 10;
 /** Entries kept for one run. Drawing shows the last few lines; this bound is what stops a long child from growing memory without limit. */
 const MAX_ENTRIES = 200;
 
+/** Lines one developed entry may take. The TUI cuts a string-array widget to ten lines and appends its own
+ * note past that, so the developed view is a component instead, which the TUI does not cut. */
+const DETAIL_LINES = 14;
+
 /** Last line of a text fragment, which is the part a one-line panel can show. */
 function lastLine(text: string): string {
 	const lines = text.trimEnd().split("\n");
@@ -301,6 +312,47 @@ function activityLine(entry: ActivityEntry): string | undefined {
 	}
 }
 
+/** The text a developed entry reads in full: a call's output once it has one, its arguments before that. */
+function detailTextOf(entry: ActivityEntry): string {
+	return entry.kind === "call" ? (entry.output ?? entry.args) : entry.text;
+}
+
+/** One line naming what the developed view shows: what happened, to what, and how far below the parent. */
+function entryLabel(entry: ActivityEntry): string {
+	switch (entry.kind) {
+		case "thinking":
+			return `~ thinking (L${entry.level})`;
+		case "reply":
+			return `> reply (L${entry.level})`;
+		case "call": {
+			const status = entry.done ? (entry.failed ? "x" : "v") : ".";
+			const seconds = entry.done && entry.ms !== undefined ? ` (${(entry.ms / 1000).toFixed(1)}s)` : "";
+			return `${status} ${entry.name} ${entry.args} (L${entry.level})${seconds}`;
+		}
+	}
+}
+
+/**
+ * One entry's whole text over more lines than a string-array widget keeps, which is why it is a component.
+ * The tail is the part happening now, so earlier lines are dropped and counted rather than scrolled past.
+ */
+function createDetailComponent(label: string, text: string, limit: number): Component {
+	return {
+		render(width: number): readonly string[] {
+			const lines = wrapTextWithAnsi(text, Math.max(1, width)).filter((line) => line.trim() !== "");
+			const tail = lines.slice(-limit);
+			const dropped = lines.length - tail.length;
+			return [
+				truncateToWidth(label, width),
+				...(dropped > 0 ? [truncateToWidth(`... ${dropped} earlier`, width)] : []),
+				...tail,
+			];
+		},
+		// Nothing is cached, so there is nothing to drop.
+		invalidate(): void {},
+	};
+}
+
 /**
  * The widget showing what the child is doing. A tool call keeps the line it started on, while thinking
  * and reply move to the bottom when they change, so the panel ends with what the child is doing now.
@@ -313,6 +365,10 @@ function createActivityView(
 	const level = options.level ?? 1;
 	const entries = new Map<string, ActivityEntry>();
 	let turns = 0;
+	/** The entry written last, which is the one `/child-detail` develops. */
+	let lastKey: string | undefined;
+	/** True while the panel shows that entry's whole text instead of one line of it. */
+	let developed = false;
 	/** Drop the oldest entries past the bound, so the lines behind the panel stay bounded too. */
 	const trim = () => {
 		for (const key of entries.keys()) {
@@ -320,8 +376,19 @@ function createActivityView(
 			entries.delete(key);
 		}
 	};
+	/** The newest entry, which is what the developed view reads. */
+	const newest = (): ActivityEntry | undefined => (lastKey === undefined ? undefined : entries.get(lastKey));
 	const show = () => {
 		if (!ctx.hasUI) return;
+		if (developed) {
+			const entry = newest();
+			if (entry) {
+				ctx.ui.setWidget(WIDGET_KEY, () =>
+					createDetailComponent(entryLabel(entry), detailTextOf(entry), DETAIL_LINES),
+				);
+				return;
+			}
+		}
 		const lines = [...entries.values()].map(activityLine);
 		const shown = lines.filter((line) => line !== undefined);
 		const withTurn = turns > 1 ? [`turn ${turns}`, ...shown] : shown;
@@ -331,11 +398,22 @@ function createActivityView(
 		const dropped = withTurn.length - visible.length;
 		ctx.ui.setWidget(WIDGET_KEY, dropped > 0 ? [`... ${dropped} earlier`, ...visible] : visible);
 	};
-	const moveTo = (key: string, entry: ActivityEntry) => {
-		entries.delete(key);
-		entries.set(key, entry);
+	/** Remember an entry as the newest one and draw it: this is the entry `/child-detail` develops. */
+	const note = (key: string): void => {
+		lastKey = key;
 		trim();
 		show();
+	};
+	/** Record an entry at the bottom: thinking and reply grow there, and a call starts there. */
+	const moveTo = (key: string, entry: ActivityEntry): void => {
+		entries.delete(key);
+		entries.set(key, entry);
+		note(key);
+	};
+	/** Record an entry where it is: a call keeps the line it started on while its output arrives. */
+	const patch = (key: string, entry: ActivityEntry): void => {
+		entries.set(key, entry);
+		note(key);
 	};
 
 	/** Draw one observation. Call lines are keyed per level, so a grandchild's call does not overwrite the
@@ -358,7 +436,7 @@ function createActivityView(
 				return;
 			case "call": {
 				const key = `${event.level}:${event.id}`;
-				entries.set(key, {
+				moveTo(key, {
 					kind: "call",
 					level: event.level,
 					name: event.name,
@@ -366,30 +444,26 @@ function createActivityView(
 					done: false,
 					failed: false,
 				});
-				trim();
-				show();
 				return;
 			}
 			case "output": {
 				const key = `${event.level}:${event.id}`;
 				const entry = entries.get(key);
 				if (entry?.kind !== "call") return;
-				entries.set(key, { ...entry, output: event.output });
-				show();
+				patch(key, { ...entry, output: event.output });
 				return;
 			}
 			case "done": {
 				const key = `${event.level}:${event.id}`;
 				const entry = entries.get(key);
 				if (entry?.kind !== "call") return;
-				entries.set(key, {
+				patch(key, {
 					...entry,
 					output: event.output || entry.output,
 					done: true,
 					failed: event.failed,
 					ms: event.ms,
 				});
-				show();
 				return;
 			}
 		}
@@ -419,6 +493,17 @@ function createActivityView(
 		},
 		done(id: string, output: string, failed: boolean, ms: number | undefined): void {
 			observe({ kind: "done", level, id, output, failed, ms });
+		},
+		/** Show the newest entry over more lines, or back to the compact panel; true when it is developed. */
+		toggleDeveloped(): boolean {
+			developed = !developed;
+			show();
+			return developed;
+		},
+		/** The newest entry's whole text, which `/child-log` appends to the transcript file. */
+		detailText(): string | undefined {
+			const entry = newest();
+			return entry === undefined ? undefined : detailTextOf(entry);
 		},
 		/** What a level below reported: drawn here, and passed on when this session reports upward too. */
 		observe,
@@ -615,7 +700,17 @@ export default function (pi: ExtensionAPI) {
 
 			// Reachable by the commands below until this session is replaced. The subscriber outlives the run:
 			// `/child` continues this session afterwards, and what it spends still belongs to the tally.
-			const handle: ChildHandle = { session: child, manager: childManager, running: true, dispose: unsubscribe };
+			// The view is read through a getter, because the run replaces it when it ends and a continued turn
+			// draws a fresh one: `/child-detail` has to follow whichever view is live.
+			const handle: ChildHandle = {
+				session: child,
+				manager: childManager,
+				running: true,
+				get view() {
+					return view;
+				},
+				dispose: unsubscribe,
+			};
 			childSessions.set(ctx.sessionManager, handle);
 
 			// Abort is cooperative: the child shares this process, so cancelling asks it to stop
@@ -727,6 +822,21 @@ export default function (pi: ExtensionAPI) {
 		},
 	});
 
+	// The panel shows one line per entry, which is too little to tell a slow step from a stuck one. This
+	// develops the newest entry over more lines, and works while the child runs or after it ended.
+	pi.registerCommand("child-detail", {
+		description: "Develop the newest child line in full, or back to the compact panel",
+		async handler(_args, ctx) {
+			const view = childSessions.get(ctx.sessionManager)?.view;
+			if (!view) {
+				ctx.ui.notify("No child activity to develop.", "warning");
+				return;
+			}
+			const developed = view.toggleDeveloped();
+			ctx.ui.notify(developed ? "Showing the newest child line in full." : "Back to the compact panel.", "info");
+		},
+	});
+
 	pi.registerCommand("child-log", {
 		description: "Write the child session's transcript to a file to inspect it",
 		async handler(_args, ctx) {
@@ -738,8 +848,16 @@ export default function (pi: ExtensionAPI) {
 			const lines = childHandle.session.state.messages
 				.map(transcriptLine)
 				.filter((line): line is string => line !== undefined);
+			// One line per message, so the entry the panel develops goes at the end with its whole text: the part
+			// that does not fit a line is what a reader came for. Only while a view is live, since the panel is
+			// cleared when the run ends and there is no entry left to develop.
+			const detail = childHandle.view?.detailText();
 			const path = join(tmpdir(), `pi-child-${Date.now()}.md`);
-			await writeFile(path, `# Child session\n\n${lines.join("\n")}\n`, "utf8");
+			await writeFile(
+				path,
+				`# Child session\n\n${lines.join("\n")}${detail === undefined ? "" : `\n\n## Newest\n\n${detail}`}\n`,
+				"utf8",
+			);
 			ctx.ui.notify(`Child transcript written to ${path}`, "info");
 		},
 	});

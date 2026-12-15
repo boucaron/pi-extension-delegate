@@ -16,7 +16,7 @@ there is one child at a time, so a server that handles one request at a time nev
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.9
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.10
 ```
 
 Or try it for one invocation without installing:
@@ -46,13 +46,20 @@ short token formatter and usage reader rather than reaching for helpers the foot
   without any model-facing parameter. `MAX_DEPTH = 3`: the fourth generation refuses with an `isError`
   result instead of spawning.
 - **Interaction with the child**: `/child <message>` steers a child that is still running, or continues
-  the finished one; `/child-cancel` stops it; `/child-log` writes its transcript to a file.
+  the finished one; `/child-cancel` stops it; `/child-detail` develops the newest line in full; `/child-log`
+  writes its transcript to a file.
 - **Live activity in the TUI, not in the transcript**: while the child runs, a widget above the editor
   shows what it is doing, in order — `~ thinking …`, `. bash find src …` while a tool runs, then its
   output tail, `v … (1.5s)` on success or `x …` on failure, and `> reply …` for the text it is writing.
   The panel shows at most 10 lines, newest at the bottom, with `... N earlier` on top once older lines
   scroll off, and never enters the parent session. Activity beyond 200 entries is dropped, so a long child
   cannot grow memory without limit. With `hasUI: false` (print mode) the widget is skipped.
+- **Developing one line**: the panel keeps one line per entry, which is too little to tell a slow step from
+  a stuck one. `/child-detail` develops the newest entry over up to 14 lines — the tail is what matters, so
+  earlier lines are dropped and counted instead of scrolled past — and draws it as a component rather than a
+  string array, which is what lets it outgrow the 10 lines the TUI keeps for a widget. Press it again for the
+  compact panel back. It reaches the view while the child runs; once the run ends the panel is cleared and
+  there is nothing left to develop.
 - **Nested activity, relayed up**: a grandchild has no screen of its own either, so each level reports what
   it sees to the level above through a registry keyed by session manager, and the parent draws it one level
   deeper: `  ↳ ~ thinking …`, `  ↳ v read src/a.ts`, `  ↳ > reply …`. The middle session stays out of the
@@ -96,6 +103,7 @@ Reaching the child afterwards:
 
 ```text
 /child use rg instead of find
+/child-detail
 /child-cancel
 /child-log
 ```
@@ -104,6 +112,10 @@ The child session is kept for the life of the parent session, so these reach the
 `/child` while the child runs calls `steer()` — the message joins the run in flight instead of starting a
 new turn; once the run is over it calls `prompt()` and the child keeps its own context. Extension
 commands run immediately even while the parent streams, so steering is usable mid-run.
+
+`/child-log` writes the child's transcript, one line per message, to a file in the temp directory. While a
+view is live it appends the newest entry's whole text under "## Newest", which is the part that does not
+fit a line.
 
 ## Recursion
 
@@ -152,7 +164,7 @@ cd packages/coding-agent && node "$(git rev-parse --show-toplevel)/node_modules/
   --run test/delegate-extension.test.ts
 ```
 
-It covers the tool call, the depth guard, the child's loader reload, the widget, and the three commands.
+It covers the tool call, the depth guard, the child's loader reload, the widget, the developed view, and the four commands.
 
 The branch matters: the `context` tool this extension's history refers to is a builtin added on that
 branch, and the loader fix landed there too. On `main` the test file does not exist.
