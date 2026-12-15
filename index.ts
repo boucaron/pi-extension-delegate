@@ -132,6 +132,8 @@ const TALLY_KEY = "delegate-tally";
 /** The child of the current or last delegation, keyed by the parent's session manager. */
 interface ChildHandle {
 	session: AgentSession;
+	/** The child's session manager: the key its relay is registered under, so a replacement can drop it. */
+	manager: SessionManager;
 	/** True while the child's run is in flight, so a message steers instead of starting a new turn. */
 	running: boolean;
 	/** Detach the tally subscriber. Called when the child is replaced or the parent session ends. */
@@ -144,6 +146,27 @@ interface ChildHandle {
  * unique per session and available in every tool call and command context.
  */
 const childSessions = new WeakMap<object, ChildHandle>();
+
+/**
+ * One thing a session observed about the session below it. A middle session has no screen of its own,
+ * so what it sees only reaches the top by being passed up as these.
+ */
+type ActivityEvent =
+	| { kind: "turn"; level: number }
+	| { kind: "thinking"; level: number; text: string }
+	| { kind: "reply"; level: number; text: string }
+	| { kind: "call"; level: number; id: string; name: string; args: string }
+	| { kind: "output"; level: number; id: string; output: string }
+	| { kind: "done"; level: number; id: string; output: string; failed: boolean; ms: number | undefined };
+
+/**
+ * Where a level reports what it sees, keyed by the session manager of the session it reports about. A
+ * parent registers its view under the child's manager before the child runs, and the child's own
+ * extension instance holds that same manager as its own, so the grandchild's activity reaches the
+ * parent's widget. Keyed by session manager for the reason `sessionDepth` gives, and the entry dies with
+ * the session it names.
+ */
+const nestedRelay = new WeakMap<object, (event: ActivityEvent) => void>();
 
 type ChildMessage = AgentSession["state"]["messages"][number];
 
@@ -224,11 +247,22 @@ function partialText(partialResult: unknown): string {
 	return typeof record.output === "string" ? record.output : "";
 }
 
-/** One line of the child's activity: a thinking or reply fragment, or a tool call. */
+/** One line of the child's activity: a thinking or reply fragment, or a tool call. `level` is how far
+ * below the parent's own session it happened, and lines past the first are indented so the panel reads as
+ * a tree. */
 type ActivityEntry =
-	| { kind: "thinking"; text: string }
-	| { kind: "reply"; text: string }
-	| { kind: "call"; name: string; args: string; output?: string; done: boolean; failed: boolean; ms?: number };
+	| { kind: "thinking"; level: number; text: string }
+	| { kind: "reply"; level: number; text: string }
+	| {
+			kind: "call";
+			level: number;
+			name: string;
+			args: string;
+			output?: string;
+			done: boolean;
+			failed: boolean;
+			ms?: number;
+	  };
 
 /**
  * Lines the widget may show. The TUI keeps the first of what an extension sends and appends
@@ -246,21 +280,37 @@ function lastLine(text: string): string {
 	return lines[lines.length - 1] ?? "";
 }
 
+/** A level below the child is marked, so nested activity sits under what the child itself is doing. */
+function indent(line: string, level: number): string {
+	return level > 1 ? `  ↳ ${line}` : line;
+}
+
 /** One widget line for an entry, or undefined when there is nothing to show yet. Text is stored raw and shortened only here, so accumulation is not lost to the panel's width. */
 function activityLine(entry: ActivityEntry): string | undefined {
-	if (entry.kind === "thinking") return entry.text ? `~ thinking ${oneLine(lastLine(entry.text), 90)}` : undefined;
-	if (entry.kind === "reply") return entry.text ? `> reply ${oneLine(lastLine(entry.text), 90)}` : undefined;
-	const status = entry.done ? (entry.failed ? "x" : "v") : ".";
-	const tail = entry.output ? ` | ${oneLine(lastLine(entry.output), 60)}` : "";
-	const seconds = entry.done && entry.ms !== undefined ? ` (${(entry.ms / 1000).toFixed(1)}s)` : "";
-	return `${status} ${entry.name} ${entry.args}${tail}${seconds}`;
+	switch (entry.kind) {
+		case "thinking":
+			return entry.text ? indent(`~ thinking ${oneLine(lastLine(entry.text), 90)}`, entry.level) : undefined;
+		case "reply":
+			return entry.text ? indent(`> reply ${oneLine(lastLine(entry.text), 90)}`, entry.level) : undefined;
+		case "call": {
+			const status = entry.done ? (entry.failed ? "x" : "v") : ".";
+			const tail = entry.output ? ` | ${oneLine(lastLine(entry.output), 60)}` : "";
+			const seconds = entry.done && entry.ms !== undefined ? ` (${(entry.ms / 1000).toFixed(1)}s)` : "";
+			return indent(`${status} ${entry.name} ${entry.args}${tail}${seconds}`, entry.level);
+		}
+	}
 }
 
 /**
  * The widget showing what the child is doing. A tool call keeps the line it started on, while thinking
  * and reply move to the bottom when they change, so the panel ends with what the child is doing now.
  */
-function createActivityView(ctx: ExtensionToolContext) {
+function createActivityView(
+	ctx: ExtensionToolContext,
+	options: { level?: number; forward?: (event: ActivityEvent) => void } = {},
+) {
+	/** The depth of the session this view watches, counted from the parent's own session. */
+	const level = options.level ?? 1;
 	const entries = new Map<string, ActivityEntry>();
 	let turns = 0;
 	/** Drop the oldest entries past the bound, so the lines behind the panel stay bounded too. */
@@ -288,36 +338,90 @@ function createActivityView(ctx: ExtensionToolContext) {
 		show();
 	};
 
+	/** Draw one observation. Call lines are keyed per level, so a grandchild's call does not overwrite the
+	 * child's, and thinking and reply accumulate per level for the same reason. */
+	const apply = (event: ActivityEvent): void => {
+		switch (event.kind) {
+			case "turn":
+				turns += 1;
+				show();
+				return;
+			case "thinking": {
+				const key = `${event.level}:thinking`;
+				const previous = entries.get(key);
+				const text = previous?.kind === "thinking" ? previous.text : "";
+				moveTo(key, { kind: "thinking", level: event.level, text: text + event.text });
+				return;
+			}
+			case "reply":
+				moveTo(`${event.level}:reply`, { kind: "reply", level: event.level, text: event.text });
+				return;
+			case "call": {
+				const key = `${event.level}:${event.id}`;
+				entries.set(key, {
+					kind: "call",
+					level: event.level,
+					name: event.name,
+					args: oneLine(event.args, 70),
+					done: false,
+					failed: false,
+				});
+				trim();
+				show();
+				return;
+			}
+			case "output": {
+				const key = `${event.level}:${event.id}`;
+				const entry = entries.get(key);
+				if (entry?.kind !== "call") return;
+				entries.set(key, { ...entry, output: event.output });
+				show();
+				return;
+			}
+			case "done": {
+				const key = `${event.level}:${event.id}`;
+				const entry = entries.get(key);
+				if (entry?.kind !== "call") return;
+				entries.set(key, {
+					...entry,
+					output: event.output || entry.output,
+					done: true,
+					failed: event.failed,
+					ms: event.ms,
+				});
+				show();
+				return;
+			}
+		}
+	};
+	/** Draw an observation and hand it to the level above, which is where a session with no screen ends up
+	 * reporting: without this the middle session sees the grandchild and nobody else does. */
+	const observe = (event: ActivityEvent): void => {
+		apply(event);
+		options.forward?.(event);
+	};
+
 	return {
 		turn(): void {
-			turns += 1;
-			show();
+			observe({ kind: "turn", level });
 		},
 		thinking(delta: string): void {
-			const previous = entries.get("thinking");
-			const text = previous?.kind === "thinking" ? previous.text : "";
-			moveTo("thinking", { kind: "thinking", text: text + delta });
+			observe({ kind: "thinking", level, text: delta });
 		},
 		reply(text: string): void {
-			moveTo("reply", { kind: "reply", text });
+			observe({ kind: "reply", level, text });
 		},
 		call(id: string, name: string, args: string): void {
-			entries.set(id, { kind: "call", name, args: oneLine(args, 70), done: false, failed: false });
-			trim();
-			show();
+			observe({ kind: "call", level, id, name, args });
 		},
 		output(id: string, output: string): void {
-			const entry = entries.get(id);
-			if (entry?.kind !== "call") return;
-			entries.set(id, { ...entry, output });
-			show();
+			observe({ kind: "output", level, id, output });
 		},
 		done(id: string, output: string, failed: boolean, ms: number | undefined): void {
-			const entry = entries.get(id);
-			if (entry?.kind !== "call") return;
-			entries.set(id, { ...entry, output: output || entry.output, done: true, failed, ms });
-			show();
+			observe({ kind: "done", level, id, output, failed, ms });
 		},
+		/** What a level below reported: drawn here, and passed on when this session reports upward too. */
+		observe,
 	};
 }
 
@@ -385,8 +489,11 @@ export default function (pi: ExtensionAPI) {
 			}
 
 			// The replaced child loses its subscriber: two subscriptions on one tally would draw widget lines
-			// for a session the parent no longer reaches.
-			childSessions.get(ctx.sessionManager)?.dispose();
+			// for a session the parent no longer reaches. Its relay goes with it, or a sink still pointing at
+			// the finished run's view keeps that view alive.
+			const replaced = childSessions.get(ctx.sessionManager);
+			replaced?.dispose();
+			if (replaced) nestedRelay.delete(replaced.manager);
 
 			const { session: child } = await createAgentSession({
 				sessionManager: childManager,
@@ -401,7 +508,17 @@ export default function (pi: ExtensionAPI) {
 			// Live view of the child in the parent TUI: thinking, tool calls and reply in the order they
 			// happen. The widget is display state, so none of it reaches the parent transcript, and it is
 			// cleared when the run ends. Print mode has no editor, so the guard leaves headless runs alone.
-			let view: ReturnType<typeof createActivityView> | undefined = createActivityView(ctx);
+			// This view watches the session this call creates, at that session's depth. A session that is
+			// itself a child hands what it sees up: its parent registered a sink under this session's manager,
+			// so the grandchild's activity reaches the parent's widget instead of stopping at a session with no
+			// screen. A root session finds no sink and simply draws its own view.
+			let view: ReturnType<typeof createActivityView> | undefined = createActivityView(ctx, {
+				level: childDepth,
+				forward: nestedRelay.get(ctx.sessionManager),
+			});
+			// Registered before the run, so the first grandchild event is already drawn, and under the child's
+			// manager because that is the manager the child's own extension instance holds as its own.
+			nestedRelay.set(childManager, (event) => view?.observe(event));
 
 			// Footer label: what the child is working on and how deep it is. The level is an argument, because a
 			// nested delegation reports the grandchild's depth from here: the child is headless and its own
@@ -498,7 +615,7 @@ export default function (pi: ExtensionAPI) {
 
 			// Reachable by the commands below until this session is replaced. The subscriber outlives the run:
 			// `/child` continues this session afterwards, and what it spends still belongs to the tally.
-			const handle: ChildHandle = { session: child, running: true, dispose: unsubscribe };
+			const handle: ChildHandle = { session: child, manager: childManager, running: true, dispose: unsubscribe };
 			childSessions.set(ctx.sessionManager, handle);
 
 			// Abort is cooperative: the child shares this process, so cancelling asks it to stop
@@ -525,7 +642,8 @@ export default function (pi: ExtensionAPI) {
 				signal?.removeEventListener("abort", onAbort);
 				handle.running = false;
 				streaming = false;
-				// The view goes with the run; the next turn of a continued child draws its own.
+				// The view goes with the run; the next turn of a continued child draws its own. The relay stays:
+				// a `/child` turn afterwards still reports into the panel that turn draws.
 				view = undefined;
 				// A failed run spent tokens too, so the tally is drawn either way.
 				showTally();
@@ -631,6 +749,7 @@ export default function (pi: ExtensionAPI) {
 	pi.on("session_shutdown", (_event, ctx) => {
 		const handle = childSessions.get(ctx.sessionManager);
 		childSessions.delete(ctx.sessionManager);
+		if (handle) nestedRelay.delete(handle.manager);
 		handle?.dispose();
 	});
 }

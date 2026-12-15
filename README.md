@@ -53,6 +53,10 @@ short token formatter and usage reader rather than reaching for helpers the foot
   The panel shows at most 10 lines, newest at the bottom, with `... N earlier` on top once older lines
   scroll off, and never enters the parent session. Activity beyond 200 entries is dropped, so a long child
   cannot grow memory without limit. With `hasUI: false` (print mode) the widget is skipped.
+- **Nested activity, relayed up**: a grandchild has no screen of its own either, so each level reports what
+  it sees to the level above through a registry keyed by session manager, and the parent draws it one level
+  deeper: `  ↳ ~ thinking …`, `  ↳ v read src/a.ts`, `  ↳ > reply …`. The middle session stays out of the
+  parent's context and out of the transcript; only the top level's widget shows it, cleared with the run.
 - **Footer label**: a status line under the footer stats reads `delegate: <task> (L1)` while the child
   runs, so the depth is visible before the depth guard ever fires. `L2` and `L3` mark a nested
   delegation. It is cleared when the run finishes; a failed run keeps it, next to the error. The parent
