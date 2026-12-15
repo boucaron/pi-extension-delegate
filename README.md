@@ -16,7 +16,7 @@ there is one child at a time, so a server that handles one request at a time nev
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.7
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.8
 ```
 
 Or try it for one invocation without installing:
@@ -28,9 +28,9 @@ pi -e ./pi-extension-delegate
 Pi supplies `@earendil-works/pi-coding-agent` and `typebox` to extensions, so the package declares them
 as `peerDependencies` and carries no runtime dependencies.
 
-The tally needs `usageOfMessage`, `usageOfEntry`, `addUsageToTotals`, `createUsageTotals` and `formatTokens`
-from `@earendil-works/pi-coding-agent`. Upstream pi exports none of them, so run this against a build that
-does (the psi fork's `me/context-call-return-tool` branch): from a checkout, `./pi-test.sh -e <this directory>`.
+It runs on a stock pi 1.10.0 or newer, with no fork and no patched build: the package imports only what
+`@earendil-works/pi-coding-agent` exports publicly (`pi.appendUsage()` arrived in 1.10.0), and carries its own
+short token formatter and usage reader rather than reaching for helpers the footer keeps private.
 
 ## What it does
 
@@ -61,9 +61,10 @@ does (the psi fork's `me/context-call-return-tool` branch): from a checkout, `./
 - **Delegation tally**: a second footer status reads `delegations 2 · ↑2.4k ↓680` and stays after the
   run, because the footer clears statuses only on an extension reload or a session switch. It counts every
   delegation at every depth, each child recording the parent's tally for its own session, so a grandchild's
-  tokens land in the same total, and it moves while the child runs, once per assistant message. The arrows
-  and abbreviations are the footer's own (`↑` prompt tokens, `↓` completion tokens, formatted by
-  `formatTokens`), so the tally reads like the stats line above it, plus the cached prompt tokens once a
+  tokens land in the same total, and it moves while the child runs, once per assistant message. The arrows and abbreviations read like the footer's own (`↑` prompt tokens, `↓` completion tokens), so the
+  tally sits beside the stats line above it without importing anything the footer keeps private: the package
+  carries its own eight-line abbreviation and its own reader for the usage a message or entry names, so it
+  runs on a stock pi. Plus the cached prompt tokens once a
   provider reports them (`· 12k cache`); no cost. A caching provider serves most of the child's prompt from
   cache and keeps it out of `↑`, so without the cache figure a delegation reads far smaller than it is.
   Display state for one session, never in the transcript, lost on restart.

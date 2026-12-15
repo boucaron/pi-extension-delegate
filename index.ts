@@ -16,20 +16,15 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-	addUsageToTotals,
 	type AgentSession,
 	createAgentSession,
-	createUsageTotals,
 	DefaultResourceLoader,
 	type ExtensionAPI,
 	type ExtensionToolContext,
-	formatTokens,
 	getAgentDir,
 	ModelRuntime,
+	type SessionEntry,
 	SessionManager,
-	type UsageTotals,
-	usageOfEntry,
-	usageOfMessage,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -51,8 +46,19 @@ const sessionDepth = new WeakMap<object, number>();
  */
 interface DelegationTally {
 	delegations: number;
-	/** Tokens every delegation spent, accumulated with pi's own helper so the figures match the footer's. */
-	totals: UsageTotals;
+	/** Tokens every delegation spent, counted the way the footer counts them. */
+	totals: Tokens;
+}
+
+/**
+ * The four token figures the footer shows. Pi's own `Usage` carries these plus a cost block, so a `Usage`
+ * assigns to this without a cast, and the extension needs no import for a type pi does not export.
+ */
+interface Tokens {
+	input: number;
+	output: number;
+	cacheRead: number;
+	cacheWrite: number;
 }
 
 const sessionTally = new WeakMap<object, DelegationTally>();
@@ -61,9 +67,43 @@ const sessionTally = new WeakMap<object, DelegationTally>();
 function tallyFor(sessionManager: object): DelegationTally {
 	const existing = sessionTally.get(sessionManager);
 	if (existing) return existing;
-	const tally: DelegationTally = { delegations: 0, totals: createUsageTotals() };
+	const tally: DelegationTally = { delegations: 0, totals: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 } };
 	sessionTally.set(sessionManager, tally);
 	return tally;
+}
+
+/** Tokens a streamed message attributes to a model, or undefined when it names none. */
+function tokensOfMessage(message: { role: string; usage?: Tokens }): Tokens | undefined {
+	return message.role === "assistant" || message.role === "toolResult" ? message.usage : undefined;
+}
+
+/**
+ * Tokens a session entry attributes to a model, or undefined when it names none: a streamed message, usage
+ * recorded with `pi.appendUsage()`, or a compaction or branch summary. These are the shapes the footer
+ * counts, so a delegation and the footer read spend the same way.
+ */
+function tokensOfEntry(entry: SessionEntry): Tokens | undefined {
+	if (entry.type === "message") return tokensOfMessage(entry.message);
+	if (entry.type === "usage" || entry.type === "compaction" || entry.type === "branch_summary") return entry.usage;
+	return undefined;
+}
+
+/** Add one figure set to the running totals; a message that names no tokens adds nothing. */
+function addTokens(totals: Tokens, tokens: Tokens | undefined): void {
+	if (tokens === undefined) return;
+	totals.input += tokens.input;
+	totals.output += tokens.output;
+	totals.cacheRead += tokens.cacheRead;
+	totals.cacheWrite += tokens.cacheWrite;
+}
+
+/** Token count for the footer: exact under a thousand, then one decimal with a k, then whole k and M. */
+function formatTokens(count: number): string {
+	if (count < 1000) return count.toString();
+	if (count < 10000) return `${(count / 1000).toFixed(1)}k`;
+	if (count < 1000000) return `${Math.round(count / 1000)}k`;
+	if (count < 10000000) return `${(count / 1000000).toFixed(1)}M`;
+	return `${Math.round(count / 1000000)}M`;
 }
 
 /**
@@ -436,9 +476,9 @@ export default function (pi: ExtensionAPI) {
 						// Per message, so a retry is counted and a child continued with `/child` adds only what
 						// that turn spent instead of its whole history. Tool results carry usage when a tool ran
 						// a model itself, and pi's footer counts those too.
-						const usage = usageOfMessage(event.message);
-						if (usage === undefined) return;
-						addUsageToTotals(tally.totals, usage);
+						const tokens = tokensOfMessage(event.message);
+						if (tokens === undefined) return;
+						addTokens(tally.totals, tokens);
 						// Redrawn per message rather than per token: the footer is only asked to render once
 						// per call, so a live figure costs one render per message, not per delta.
 						showTally();
@@ -447,9 +487,9 @@ export default function (pi: ExtensionAPI) {
 					case "entry_appended": {
 						// Spend that is not a streamed message: a compaction or branch summary inside the child,
 						// or usage an extension in the child recorded with pi.appendUsage().
-						const usage = usageOfEntry(event.entry);
-						if (usage === undefined) return;
-						addUsageToTotals(tally.totals, usage);
+						const tokens = tokensOfEntry(event.entry);
+						if (tokens === undefined) return;
+						addTokens(tally.totals, tokens);
 						showTally();
 						return;
 					}
