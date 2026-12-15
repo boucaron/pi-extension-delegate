@@ -16,7 +16,7 @@ there is one child at a time, so a server that handles one request at a time nev
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.5
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.6
 ```
 
 Or try it for one invocation without installing:
@@ -54,6 +54,22 @@ as `peerDependencies` and carries no runtime dependencies.
   delegation. It is cleared when the run finishes; a failed run keeps it, next to the error. The parent
   draws every level, including nested ones: the child is headless, so its own extension has no UI to draw
   with, and the parent sees the child's `delegate` call in the event stream it subscribes to.
+- **Delegation tally**: a second footer status reads `delegations 2 · 2.4k in · 680 out` and stays after the
+  run, because the footer clears statuses only on an extension reload or a session switch. It counts every
+  delegation at every depth, each child recording the parent's tally for its own session, so a grandchild's
+  tokens land in the same total, and it moves while the child runs, once per assistant message. Uncached
+  input and output, plus the cached prompt tokens once a provider reports them (`· 12.0k cache`); no cost.
+  A caching provider serves most of the child's prompt from cache and keeps it out of `in`, so without the
+  cache figure a delegation reads far smaller than it is. Display state for one session, never in the
+  transcript, lost on restart.
+  It counts what pi's own footer counts: streamed assistant messages, tool-result messages that carry usage,
+  compactions and branch summaries inside the child, and usage an extension in the child recorded with
+  `appendUsage()`. What it does not count is the parent's own tokens. A child kept alive after its run is
+  still counted: the subscription outlives the delegation, so a child continued with `/child` adds only what
+  that turn spends, and the subscription ends when the parent session ends or a later delegation replaces it.
+  A level is only counted if
+  that child could delegate at all: the child discovers extensions from the agent dir and the project, not
+  from the `-e` paths the CLI was started with, so `pi install` is what gives a child the delegate tool.
 - **Cooperative cancel**: the tool's `signal` is wired to `child.abort()`. Nothing is killed — the child
   shares the parent's event loop, so cancel asks it to stop.
 
@@ -110,7 +126,8 @@ so in that mode the guard is never reached by prompting.
   extensions with the parent's privileges, which is why it keeps one directory.
 - **The returned text is not capped.** A long answer re-inflates the parent window; pruning it is the
   model's job via the `context` tool. `expectation` steers what comes back, not how much of it.
-- **Child usage is not reported.** Token spend inside the child does not reach the parent's totals.
+- **Parent token totals are not affected.** What the child spends reaches the parent's own session usage and
+  the footer tally, but not the parent's transcript, so its context window is untouched.
 - **The child session stays alive.** The manager is in-memory, so nothing is written to disk, but the run
   can still be inspected or stopped afterwards.
 

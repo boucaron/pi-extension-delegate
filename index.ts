@@ -16,14 +16,19 @@ import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	addUsageToTotals,
 	type AgentSession,
 	createAgentSession,
+	createUsageTotals,
 	DefaultResourceLoader,
 	type ExtensionAPI,
 	type ExtensionToolContext,
 	getAgentDir,
 	ModelRuntime,
 	SessionManager,
+	type UsageTotals,
+	usageOfEntry,
+	usageOfMessage,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 
@@ -37,6 +42,45 @@ const MAX_DEPTH = 3;
  */
 const sessionDepth = new WeakMap<object, number>();
 
+/**
+ * What the delegations of one session tree cost: how many ran at every depth, and the tokens they spent.
+ * A parent records a child's tally before `createAgentSession()` the way it records the child's depth, so
+ * a nested delegation adds to the same object and the parent shows one total for the whole tree. Keyed by
+ * session manager for the same reason as `sessionDepth`.
+ */
+interface DelegationTally {
+	delegations: number;
+	/** Tokens every delegation spent, accumulated with pi's own helper so the figures match the footer's. */
+	totals: UsageTotals;
+}
+
+const sessionTally = new WeakMap<object, DelegationTally>();
+
+/** The tally for a session: a root starts its own, a child finds the one its parent recorded. */
+function tallyFor(sessionManager: object): DelegationTally {
+	const existing = sessionTally.get(sessionManager);
+	if (existing) return existing;
+	const tally: DelegationTally = { delegations: 0, totals: createUsageTotals() };
+	sessionTally.set(sessionManager, tally);
+	return tally;
+}
+
+/** Token count for the footer: exact under a thousand, otherwise one decimal with a k suffix. */
+function compactTokens(count: number): string {
+	return count < 1000 ? String(count) : `${(count / 1000).toFixed(1)}k`;
+}
+
+/**
+ * One footer line: what every delegation at every depth has cost so far. The cache segment appears only
+ * when something was served from cache, because a caching provider moves most of the prompt there and a
+ * bare `in` figure then reads far too small.
+ */
+function tallyLine(tally: DelegationTally): string {
+	const cache = tally.totals.cacheRead + tally.totals.cacheWrite;
+	const cachePart = cache > 0 ? ` · ${compactTokens(cache)} cache` : "";
+	return `delegations ${tally.delegations} · ${compactTokens(tally.totals.input)} in · ${compactTokens(tally.totals.output)} out${cachePart}`;
+}
+
 /** Widget key for the live child activity view. */
 const WIDGET_KEY = "delegate";
 
@@ -44,11 +88,17 @@ const WIDGET_KEY = "delegate";
  * label lives in the text itself. */
 const STATUS_KEY = "delegate";
 
+/** Footer status key for the tally. Distinct from STATUS_KEY so the running label can clear while the
+ * tally stays; the footer sorts statuses by key, so the tally prints after the label. */
+const TALLY_KEY = "delegate-tally";
+
 /** The child of the current or last delegation, keyed by the parent's session manager. */
 interface ChildHandle {
 	session: AgentSession;
 	/** True while the child's run is in flight, so a message steers instead of starting a new turn. */
 	running: boolean;
+	/** Detach the tally subscriber. Called when the child is replaced or the parent session ends. */
+	dispose(): void;
 }
 
 /**
@@ -261,9 +311,14 @@ export default function (pi: ExtensionAPI) {
 				};
 			}
 
+			const tally = tallyFor(ctx.sessionManager);
 			const childDepth = myDepth + 1;
 			const childManager = SessionManager.inMemory(ctx.cwd);
 			sessionDepth.set(childManager, childDepth);
+			// The same object travels down, so a grandchild's tokens land in the parent's total. Recorded
+			// before the session exists, like the depth: the child's own extension instance would otherwise
+			// find nothing and start a tally of its own that no parent ever reads.
+			sessionTally.set(childManager, tally);
 
 			// One loader shape at every depth: the child discovers extensions from the agent dir and the
 			// project exactly as the parent does, so the delegate tool reaches the child and every level
@@ -292,6 +347,10 @@ export default function (pi: ExtensionAPI) {
 				if (config) childRuntime.registerProvider(providerId, config);
 			}
 
+			// The replaced child loses its subscriber: two subscriptions on one tally would draw widget lines
+			// for a session the parent no longer reaches.
+			childSessions.get(ctx.sessionManager)?.dispose();
+
 			const { session: child } = await createAgentSession({
 				sessionManager: childManager,
 				resourceLoader,
@@ -302,14 +361,10 @@ export default function (pi: ExtensionAPI) {
 				thinkingLevel: ctx.thinkingLevel,
 			});
 
-			// Reachable by the commands below until this session is replaced.
-			const handle: ChildHandle = { session: child, running: true };
-			childSessions.set(ctx.sessionManager, handle);
-
 			// Live view of the child in the parent TUI: thinking, tool calls and reply in the order they
 			// happen. The widget is display state, so none of it reaches the parent transcript, and it is
 			// cleared when the run ends. Print mode has no editor, so the guard leaves headless runs alone.
-			const view = createActivityView(ctx);
+			let view: ReturnType<typeof createActivityView> | undefined = createActivityView(ctx);
 
 			// Footer label: what the child is working on and how deep it is. The level is an argument, because a
 			// nested delegation reports the grandchild's depth from here: the child is headless and its own
@@ -317,22 +372,39 @@ export default function (pi: ExtensionAPI) {
 			const showStatus = (what: string, level: number) => {
 				if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `delegate: ${what} (L${level})`);
 			};
+			// Persistent counterpart: the tally stays on the footer while the parent is idle, because only an
+			// extension reload or a session switch clears footer statuses. Redrawn after each run, so it also
+			// picks up what a nested delegation spent while this run was in flight.
+			const showTally = () => {
+				if (ctx.hasUI) ctx.ui.setStatus(TALLY_KEY, tallyLine(tally));
+			};
+			// Counted once the child exists, so a refused call delegated nothing, and before the subscription,
+			// so the first event cannot draw a tally with no delegation counted.
+			tally.delegations += 1;
+
 			const taskPreview = oneLine(params.task, 30);
 			showStatus(taskPreview, childDepth);
 			let partial = "";
+			// Streaming into the parent's tool result only means something while this call is running: a child
+			// continued with `/child` has no caller to stream to.
+			let streaming = true;
 			const unsubscribe = child.subscribe((event) => {
 				switch (event.type) {
 					case "turn_start":
+						// The finished run dropped the view, so a continued turn draws a fresh one.
+						view ??= createActivityView(ctx);
+						partial = "";
 						view.turn();
 						return;
 					case "message_update": {
 						if (event.assistantMessageEvent.type === "thinking_delta") {
-							view.thinking(event.assistantMessageEvent.delta);
+							view?.thinking(event.assistantMessageEvent.delta);
 							return;
 						}
 						if (event.assistantMessageEvent.type !== "text_delta") return;
 						partial += event.assistantMessageEvent.delta;
-						view.reply(partial);
+						view?.reply(partial);
+						if (!streaming) return;
 						onUpdate?.({
 							content: [{ type: "text", text: partial }],
 							details: { depth: childDepth, done: false },
@@ -340,7 +412,7 @@ export default function (pi: ExtensionAPI) {
 						return;
 					}
 					case "tool_execution_start": {
-						view.call(event.toolCallId, event.toolName, argPreview(event.args));
+						view?.call(event.toolCallId, event.toolName, argPreview(event.args));
 						// The child's own delegate call arrives in this stream, so the parent draws the
 						// grandchild's label while that run is in flight.
 						if (event.toolName === "delegate") {
@@ -351,15 +423,46 @@ export default function (pi: ExtensionAPI) {
 					}
 					case "tool_execution_update": {
 						const output = partialText(event.partialResult);
-						if (output) view.output(event.toolCallId, output);
+						if (output) view?.output(event.toolCallId, output);
 						return;
 					}
 					case "tool_execution_end":
-						view.done(event.toolCallId, partialText(event.result), event.isError, event.durationMs);
-						if (event.toolName === "delegate") showStatus(taskPreview, childDepth);
+						view?.done(event.toolCallId, partialText(event.result), event.isError, event.durationMs);
+						if (event.toolName === "delegate") {
+							showStatus(taskPreview, childDepth);
+							// The nested run has ended, so its tokens are in the shared tally: draw them now
+							// instead of waiting for this child's next message.
+							showTally();
+						}
 						return;
+					case "message_end": {
+						// Per message, so a retry is counted and a child continued with `/child` adds only what
+						// that turn spent instead of its whole history. Tool results carry usage when a tool ran
+						// a model itself, and pi's footer counts those too.
+						const usage = usageOfMessage(event.message);
+						if (usage === undefined) return;
+						addUsageToTotals(tally.totals, usage);
+						// Redrawn per message rather than per token: the footer is only asked to render once
+						// per call, so a live figure costs one render per message, not per delta.
+						showTally();
+						return;
+					}
+					case "entry_appended": {
+						// Spend that is not a streamed message: a compaction or branch summary inside the child,
+						// or usage an extension in the child recorded with pi.appendUsage().
+						const usage = usageOfEntry(event.entry);
+						if (usage === undefined) return;
+						addUsageToTotals(tally.totals, usage);
+						showTally();
+						return;
+					}
 				}
 			});
+
+			// Reachable by the commands below until this session is replaced. The subscriber outlives the run:
+			// `/child` continues this session afterwards, and what it spends still belongs to the tally.
+			const handle: ChildHandle = { session: child, running: true, dispose: unsubscribe };
+			childSessions.set(ctx.sessionManager, handle);
 
 			// Abort is cooperative: the child shares this process, so cancelling asks it to stop
 			// rather than killing anything.
@@ -382,9 +485,13 @@ export default function (pi: ExtensionAPI) {
 				failed = true;
 				throw error;
 			} finally {
-				unsubscribe();
 				signal?.removeEventListener("abort", onAbort);
 				handle.running = false;
+				streaming = false;
+				// The view goes with the run; the next turn of a continued child draws its own.
+				view = undefined;
+				// A failed run spent tokens too, so the tally is drawn either way.
+				showTally();
 				// The run is over: drop the live view and the footer label so the parent shows only the result.
 				// A failed run keeps both, because they are what shows what went wrong and how deep it got.
 				if (ctx.hasUI && !failed) {
@@ -480,5 +587,13 @@ export default function (pi: ExtensionAPI) {
 			await writeFile(path, `# Child session\n\n${lines.join("\n")}\n`, "utf8");
 			ctx.ui.notify(`Child transcript written to ${path}`, "info");
 		},
+	});
+
+	// The child outlives its run so it can be steered or read afterwards, which keeps its tally subscriber
+	// attached. Detach it when the parent session ends, or the child stays subscribed past its usefulness.
+	pi.on("session_shutdown", (_event, ctx) => {
+		const handle = childSessions.get(ctx.sessionManager);
+		childSessions.delete(ctx.sessionManager);
+		handle?.dispose();
 	});
 }
