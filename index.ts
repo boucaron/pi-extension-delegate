@@ -23,6 +23,7 @@ import {
 	DefaultResourceLoader,
 	type ExtensionAPI,
 	type ExtensionToolContext,
+	formatTokens,
 	getAgentDir,
 	ModelRuntime,
 	SessionManager,
@@ -65,20 +66,16 @@ function tallyFor(sessionManager: object): DelegationTally {
 	return tally;
 }
 
-/** Token count for the footer: exact under a thousand, otherwise one decimal with a k suffix. */
-function compactTokens(count: number): string {
-	return count < 1000 ? String(count) : `${(count / 1000).toFixed(1)}k`;
-}
-
 /**
- * One footer line: what every delegation at every depth has cost so far. The cache segment appears only
- * when something was served from cache, because a caching provider moves most of the prompt there and a
- * bare `in` figure then reads far too small.
+ * One footer line: what every delegation at every depth has cost so far, read like the footer's own stats
+ * (`↑` prompt tokens, `↓` completion tokens, same abbreviation as the line above it). The cache segment
+ * appears only when something was served from cache, because a caching provider moves most of the prompt
+ * there and a bare `↑` figure then reads far too small.
  */
 function tallyLine(tally: DelegationTally): string {
 	const cache = tally.totals.cacheRead + tally.totals.cacheWrite;
-	const cachePart = cache > 0 ? ` · ${compactTokens(cache)} cache` : "";
-	return `delegations ${tally.delegations} · ${compactTokens(tally.totals.input)} in · ${compactTokens(tally.totals.output)} out${cachePart}`;
+	const cachePart = cache > 0 ? ` · ${formatTokens(cache)} cache` : "";
+	return `delegations ${tally.delegations} · ↑${formatTokens(tally.totals.input)} ↓${formatTokens(tally.totals.output)}${cachePart}`;
 }
 
 /** Widget key for the live child activity view. */

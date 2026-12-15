@@ -16,7 +16,7 @@ there is one child at a time, so a server that handles one request at a time nev
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.6
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.7
 ```
 
 Or try it for one invocation without installing:
@@ -27,6 +27,10 @@ pi -e ./pi-extension-delegate
 
 Pi supplies `@earendil-works/pi-coding-agent` and `typebox` to extensions, so the package declares them
 as `peerDependencies` and carries no runtime dependencies.
+
+The tally needs `usageOfMessage`, `usageOfEntry`, `addUsageToTotals`, `createUsageTotals` and `formatTokens`
+from `@earendil-works/pi-coding-agent`. Upstream pi exports none of them, so run this against a build that
+does (the psi fork's `me/context-call-return-tool` branch): from a checkout, `./pi-test.sh -e <this directory>`.
 
 ## What it does
 
@@ -54,14 +58,15 @@ as `peerDependencies` and carries no runtime dependencies.
   delegation. It is cleared when the run finishes; a failed run keeps it, next to the error. The parent
   draws every level, including nested ones: the child is headless, so its own extension has no UI to draw
   with, and the parent sees the child's `delegate` call in the event stream it subscribes to.
-- **Delegation tally**: a second footer status reads `delegations 2 · 2.4k in · 680 out` and stays after the
+- **Delegation tally**: a second footer status reads `delegations 2 · ↑2.4k ↓680` and stays after the
   run, because the footer clears statuses only on an extension reload or a session switch. It counts every
   delegation at every depth, each child recording the parent's tally for its own session, so a grandchild's
-  tokens land in the same total, and it moves while the child runs, once per assistant message. Uncached
-  input and output, plus the cached prompt tokens once a provider reports them (`· 12.0k cache`); no cost.
-  A caching provider serves most of the child's prompt from cache and keeps it out of `in`, so without the
-  cache figure a delegation reads far smaller than it is. Display state for one session, never in the
-  transcript, lost on restart.
+  tokens land in the same total, and it moves while the child runs, once per assistant message. The arrows
+  and abbreviations are the footer's own (`↑` prompt tokens, `↓` completion tokens, formatted by
+  `formatTokens`), so the tally reads like the stats line above it, plus the cached prompt tokens once a
+  provider reports them (`· 12k cache`); no cost. A caching provider serves most of the child's prompt from
+  cache and keeps it out of `↑`, so without the cache figure a delegation reads far smaller than it is.
+  Display state for one session, never in the transcript, lost on restart.
   It counts what pi's own footer counts: streamed assistant messages, tool-result messages that carry usage,
   compactions and branch summaries inside the child, and usage an extension in the child recorded with
   `appendUsage()`. What it does not count is the parent's own tokens. A child kept alive after its run is
