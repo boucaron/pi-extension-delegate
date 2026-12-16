@@ -25,6 +25,7 @@ import {
 	ModelRuntime,
 	type SessionEntry,
 	SessionManager,
+	type Theme,
 } from "@earendil-works/pi-coding-agent";
 import { type Component, truncateToWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
@@ -297,17 +298,22 @@ function indent(line: string, level: number): string {
 }
 
 /** One widget line for an entry, or undefined when there is nothing to show yet. Text is stored raw and shortened only here, so accumulation is not lost to the panel's width. */
-function activityLine(entry: ActivityEntry): string | undefined {
+function activityLine(entry: ActivityEntry, theme: Theme): string | undefined {
 	switch (entry.kind) {
 		case "thinking":
-			return entry.text ? indent(`~ thinking ${oneLine(lastLine(entry.text), 90)}`, entry.level) : undefined;
+			return entry.text
+				? indent(`${theme.fg("thinkingText", "~ thinking")} ${oneLine(lastLine(entry.text), 90)}`, entry.level)
+				: undefined;
 		case "reply":
-			return entry.text ? indent(`> reply ${oneLine(lastLine(entry.text), 90)}`, entry.level) : undefined;
+			return entry.text
+				? indent(`${theme.fg("accent", "> reply")} ${oneLine(lastLine(entry.text), 90)}`, entry.level)
+				: undefined;
 		case "call": {
-			const status = entry.done ? (entry.failed ? "x" : "v") : ".";
+			const mark = entry.done ? (entry.failed ? "x" : "v") : ".";
+			const status = theme.fg(entry.done ? (entry.failed ? "error" : "success") : "dim", mark);
 			const tail = entry.output ? ` | ${oneLine(lastLine(entry.output), 60)}` : "";
 			const seconds = entry.done && entry.ms !== undefined ? ` (${(entry.ms / 1000).toFixed(1)}s)` : "";
-			return indent(`${status} ${entry.name} ${entry.args}${tail}${seconds}`, entry.level);
+			return indent(`${status} ${theme.fg("toolTitle", entry.name)} ${entry.args}${tail}${seconds}`, entry.level);
 		}
 	}
 }
@@ -318,16 +324,17 @@ function detailTextOf(entry: ActivityEntry): string {
 }
 
 /** One line naming what the developed view shows: what happened, to what, and how far below the parent. */
-function entryLabel(entry: ActivityEntry): string {
+function entryLabel(entry: ActivityEntry, theme: Theme): string {
 	switch (entry.kind) {
 		case "thinking":
-			return `~ thinking (L${entry.level})`;
+			return `${theme.fg("thinkingText", "~ thinking")} (L${entry.level})`;
 		case "reply":
-			return `> reply (L${entry.level})`;
+			return `${theme.fg("accent", "> reply")} (L${entry.level})`;
 		case "call": {
-			const status = entry.done ? (entry.failed ? "x" : "v") : ".";
+			const mark = entry.done ? (entry.failed ? "x" : "v") : ".";
+			const status = theme.fg(entry.done ? (entry.failed ? "error" : "success") : "dim", mark);
 			const seconds = entry.done && entry.ms !== undefined ? ` (${(entry.ms / 1000).toFixed(1)}s)` : "";
-			return `${status} ${entry.name} ${entry.args} (L${entry.level})${seconds}`;
+			return `${status} ${theme.fg("toolTitle", entry.name)} ${entry.args} (L${entry.level})${seconds}`;
 		}
 	}
 }
@@ -383,20 +390,25 @@ function createActivityView(
 		if (developed) {
 			const entry = newest();
 			if (entry) {
-				ctx.ui.setWidget(WIDGET_KEY, () =>
-					createDetailComponent(entryLabel(entry), detailTextOf(entry), DETAIL_LINES),
+				// The factory receives the live theme from the TUI, so the developed view re-colors when the
+				// theme changes without the extension having to redraw it.
+				ctx.ui.setWidget(WIDGET_KEY, (_tui, theme) =>
+					createDetailComponent(entryLabel(entry, theme), detailTextOf(entry), DETAIL_LINES),
 				);
 				return;
 			}
 		}
-		const lines = [...entries.values()].map(activityLine);
+		const lines = [...entries.values()].map((entry) => activityLine(entry, ctx.ui.theme));
 		const shown = lines.filter((line) => line !== undefined);
-		const withTurn = turns > 1 ? [`turn ${turns}`, ...shown] : shown;
+		const withTurn = turns > 1 ? [ctx.ui.theme.fg("muted", `turn ${turns}`), ...shown] : shown;
 		// One line is reserved for the marker, so the panel never exceeds what the TUI keeps and its own
 		// truncation note never appears. What scrolled off is counted here, and the newest line stays last.
 		const visible = withTurn.slice(-(WIDGET_LINE_LIMIT - 1));
 		const dropped = withTurn.length - visible.length;
-		ctx.ui.setWidget(WIDGET_KEY, dropped > 0 ? [`... ${dropped} earlier`, ...visible] : visible);
+		ctx.ui.setWidget(
+			WIDGET_KEY,
+			dropped > 0 ? [ctx.ui.theme.fg("dim", `... ${dropped} earlier`), ...visible] : visible,
+		);
 	};
 	/** Remember an entry as the newest one and draw it: this is the entry `/child-detail` develops. */
 	const note = (key: string): void => {
@@ -609,13 +621,14 @@ export default function (pi: ExtensionAPI) {
 			// nested delegation reports the grandchild's depth from here: the child is headless and its own
 			// extension has no UI to draw with, so createAgentSession gives it a no-op UI context.
 			const showStatus = (what: string, level: number) => {
-				if (ctx.hasUI) ctx.ui.setStatus(STATUS_KEY, `delegate: ${what} (L${level})`);
+				if (ctx.hasUI)
+					ctx.ui.setStatus(STATUS_KEY, `${ctx.ui.theme.fg("accent", "delegate")}: ${what} (L${level})`);
 			};
 			// Persistent counterpart: the tally stays on the footer while the parent is idle, because only an
 			// extension reload or a session switch clears footer statuses. Redrawn after each run, so it also
 			// picks up what a nested delegation spent while this run was in flight.
 			const showTally = () => {
-				if (ctx.hasUI) ctx.ui.setStatus(TALLY_KEY, tallyLine(tally));
+				if (ctx.hasUI) ctx.ui.setStatus(TALLY_KEY, ctx.ui.theme.fg("muted", tallyLine(tally)));
 			};
 			// Counted once the child exists, so a refused call delegated nothing, and before the subscription,
 			// so the first event cannot draw a tally with no delegation counted.
