@@ -16,7 +16,13 @@ there is one child at a time, so a server that handles one request at a time nev
 ## Install
 
 ```bash
-pi install git:github.com/boucaron/pi-extension-delegate@v0.1.10
+pi install npm:pi-extension-delegate
+```
+
+Or install from the repository directly:
+
+```bash
+pi install git:github.com/boucaron/pi-extension-delegate@v0.1.12
 ```
 
 Or try it for one invocation without installing:
@@ -25,8 +31,8 @@ Or try it for one invocation without installing:
 pi -e ./pi-extension-delegate
 ```
 
-Pi supplies `@earendil-works/pi-coding-agent` and `typebox` to extensions, so the package declares them
-as `peerDependencies` and carries no runtime dependencies.
+Pi supplies `@earendil-works/pi-coding-agent`, `@earendil-works/pi-tui` and `typebox` to extensions, so the
+package declares them as `peerDependencies` and carries no runtime dependencies.
 
 It runs on a stock pi 1.10.0 or newer, with no fork and no patched build: the package imports only what
 `@earendil-works/pi-coding-agent` exports publicly (`pi.appendUsage()` arrived in 1.10.0), and carries its own

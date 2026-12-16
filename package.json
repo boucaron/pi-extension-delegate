@@ -1,6 +1,6 @@
 {
   "name": "pi-extension-delegate",
-  "version": "0.1.11",
+  "version": "0.1.12",
   "description": "Pi package: synchronous, context-isolated delegation to an in-process child session; built for local LLMs and single-slot inference servers",
   "keywords": [
     "pi-package",
@@ -16,6 +16,7 @@
   "files": [
     "index.ts",
     "README.md",
+    "CHANGELOG.md",
     "LICENSE"
   ],
   "scripts": {
@@ -30,6 +31,7 @@
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
     "typebox": "*"
   }
 }
